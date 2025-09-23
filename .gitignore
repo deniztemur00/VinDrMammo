@@ -11,6 +11,7 @@ deprecated/
 src/sota/retinanet/
 src/classification/train_dense.py
 src/classification/train_hybrid.py
+src/classification/train_cmmd.py
 
 
 **.pth
