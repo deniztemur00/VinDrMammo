@@ -12,21 +12,30 @@ import cv2  # Import cv2 for border_mode constant
 
 class MammoDataset(Dataset):
     def __init__(
-        self,
-        df,
-        preprocessing_cfg=None,
-        split="train",
-        transform=None,
+        self, df, preprocessing_cfg=None, split="train", transform=None, dataset="VinDr"
     ):
         self.df = df
-        self.img_size = (224, 224)  # Default image size for ConvNeXt models
+        self.img_size = (512, 512)  # Default image size for ConvNeXt models
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.dataset_path = (
             "/home/deniztemur/Dataset/vindrmammo_findings_dataset_cropped/"
         )
-        self.birads_map = self.birads_map = {
-            label: idx for idx, label in enumerate(sorted(df["breast_birads"].unique()))
-        }
+        self.dataset = dataset
+        if self.dataset == "VinDr":
+            self.birads_map = self.birads_map = {
+                label: idx
+                for idx, label in enumerate(sorted(df["breast_birads"].unique()))
+            }
+            self.density_map = {
+                label: idx
+                for idx, label in enumerate(sorted(df["breast_density"].unique()))
+            }
+
+        if self.dataset == "CMMD":
+            self.cmmd_density_map = {
+                label: idx
+                for idx, label in enumerate(sorted(df["density_label"].unique()))
+            }
         self.cfg = preprocessing_cfg or self._get_default_preprocessing_cfg()
         self.transform = transform or self._get_default_transform()
         self.split = split
@@ -39,7 +48,7 @@ class MammoDataset(Dataset):
     def _get_test_augmentation(self):
         return A.Compose(
             [
-                A.Resize(288, 288),
+                A.Resize(512, 512),
                 A.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)),
                 ToTensorV2(),
             ]
@@ -48,20 +57,21 @@ class MammoDataset(Dataset):
     def _get_train_augmentation(self):
         return A.Compose(
             [
-                # Spatial augmentations
+                # More robust spatial augmentations
                 A.HorizontalFlip(p=0.5),
                 A.ShiftScaleRotate(
-                    shift_limit=0.03,
-                    scale_limit=0.03,
-                    rotate_limit=5,
+                    shift_limit=0.05,
+                    scale_limit=0.05,
+                    rotate_limit=10,
                     p=0.5,
                     border_mode=0,
                 ),
-                A.RandomBrightnessContrast(
-                    brightness_limit=0.05, contrast_limit=0.05, p=0.4
+                A.Affine(
+                    scale=(0.95, 1.05),  # scaling between 95% and 105%
+                    translate_percent=(-0.05, 0.05),  # translation within ±5%
+                    rotate=(-10, 10),  # rotation within ±10 degrees
+                    p=1.0,  # always apply affine
                 ),
-                A.GaussianBlur(blur_limit=(3, 5), p=0.2),
-                A.GaussNoise(var_limit=(5.0, 20.0), p=0.3),
                 A.Resize(self.img_size[0], self.img_size[1]),
                 A.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)),
                 ToTensorV2(),
@@ -112,33 +122,65 @@ class MammoDataset(Dataset):
 
     def __getitem__(self, idx):
         row = self.df.iloc[idx]
-        img_path = os.path.join(
-            self.dataset_path, row["study_id"], row["image_id"] + ".png"
-        )
-        label = self.birads_map.get(row["breast_birads"], -1)
+        if self.dataset == "VinDr":
+            img_path = os.path.join(
+                self.dataset_path, row["study_id"], row["image_id"] + ".png"
+            )
+            birads_label = self.birads_map.get(row["breast_birads"], -1)
+            density_label = self.density_map.get(
+                row["breast_density"], -1
+            )  # for density
 
-        img = Image.open(img_path).convert("L")  # Mammograms are grayscale
-        img = np.array(img)
-        image = np.stack([img, img, img], axis=-1)
-        # image = self.apply_preprocessing(image)
+            img = Image.open(img_path).convert("L")  # Mammograms are grayscale
+            img = np.array(img)
+            image = np.stack([img, img, img], axis=-1)
+            # image = self.apply_preprocessing(image)
 
-        # image = self.transform(image)
-        # image = np.array(image)
+            # image = self.transform(image)
+            # image = np.array(image)
 
-        image = self.augment(image=image)["image"]
+            image = self.augment(image=image)["image"]
+            birads_label = torch.tensor(birads_label, dtype=torch.long)
+            density_label = torch.tensor(density_label, dtype=torch.long)
+            label_dict = {
+                "birads": birads_label,
+                "density": density_label,
+            }
 
-        label = torch.tensor(label, dtype=torch.long)
+            # image = image.to(self.device)
+            # label = label.to(self.device)
 
-        # image = image.to(self.device)
-        # label = label.to(self.device)
+            return image, label_dict
 
-        return image, label
+        elif self.dataset == "CMMD":
+            img_path = row["image_paths"]
+
+            img = Image.open(img_path).convert("L")  # Mammograms are grayscale
+            img = np.array(img)
+            image = np.stack([img, img, img], axis=-1)
+            image = self.augment(image=image)["image"]
+
+            label_val = 0.0 if row["label"] == "Benign" else 1.0
+            binary_label = torch.tensor([label_val], dtype=torch.float)
+            density_label = torch.tensor(
+                self.cmmd_density_map.get(row["density_label"], -1), dtype=torch.long
+            )
+            if density_label is None:
+                print(
+                    f"WARNING: Invalid density label {row['density_label']} at index {idx}"
+                )
+                density_label = -1
+            label = {
+                "binary": binary_label,
+                "density": density_label,
+            }
+
+            return image, label
 
 
+"""
 def collate_fn(batch):
-    """
-    Custom collate function to handle the dictionary of targets.
-    """
+
     images = []
     targets_birads = []
     targets_density = []
@@ -155,3 +197,4 @@ def collate_fn(batch):
     }
 
     return images, targets
+"""
