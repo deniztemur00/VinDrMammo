@@ -25,6 +25,8 @@ temp_baseline/
 mae_presentation/
 .venv
 .vscode
+*.pt
+src/ForbiddenZones/diagnostics/
 **.pth
 **.ipynb
 **.csv
