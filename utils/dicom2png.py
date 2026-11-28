@@ -26,7 +26,7 @@ class DICOMConverter:
             return None
 
         try:
-            dicom_data = pydicom.read_file(dicom_path)
+            dicom_data = pydicom.dcmread(dicom_path)
             pixel_array = dicom_data.pixel_array
 
             if voi_lut:
@@ -64,7 +64,7 @@ class DICOMConverter:
     def apply_voi_lut(self, pixel_array, dicom_data) -> np.ndarray:
         """Apply Value of Interest (VOI) Lookup Table if available."""
         try:
-            pixel_array = pydicom.pixel_data_handlers.util.apply_voi_lut(
+            pixel_array = pydicom.pixel_data_handlers.apply_voi_lut(
                 pixel_array, dicom_data
             )
         except Exception as e:
