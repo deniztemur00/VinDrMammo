@@ -25,6 +25,12 @@ class PriorDetectionConfig(DetectionConfig):
     zone_mask_dir: str = str(PROJECT_ROOT / ".scratch/fz_inference_2026-09-19/predTs")
     zone_seg_weight: float = 1.0
 
+    zone_copypaste_ratio: float = 0.0
+    zone_copypaste_cache: Optional[str] = None
+    zone_copypaste_zone_model: Optional[str] = None
+    zone_copypaste_fz_prob: float = 0.5
+    zone_copypaste_max_bg_diff: float = 25.0
+
     def __post_init__(self) -> None:
         if self.lever not in LEVERS:
             raise ValueError(f"lever must be one of {LEVERS}, got {self.lever}")

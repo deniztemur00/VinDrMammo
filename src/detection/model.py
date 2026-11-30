@@ -3,6 +3,7 @@ import json
 import math
 from typing import Optional
 
+import timm
 import torch
 from torch import nn
 from torchvision.ops import batched_nms, box_convert, nms
@@ -77,6 +78,8 @@ def _load_coco_detector(cfg: DetectionConfig) -> PreTrainedModel:
 
 
 def _with_mammo_clip_backbone(coco_model: PreTrainedModel, cfg: DetectionConfig) -> PreTrainedModel:
+    if not cfg.freeze_backbone_bn:
+        raise ValueError("Mammo-CLIP B5 with grad_checkpointing=True requires freeze_backbone_bn=True to avoid BN double-update")
     config = copy.deepcopy(coco_model.config)
     # timm's own BN freezing keeps the SiLU inside BatchNormAct2d; RT-DETR's replace_batch_norm would drop it
     config.backbone_config = TimmBackboneConfig(
@@ -86,6 +89,14 @@ def _with_mammo_clip_backbone(coco_model: PreTrainedModel, cfg: DetectionConfig)
     config.freeze_backbone_batch_norms = False
     config.encoder_in_channels = MAMMO_CLIP_STAGE_CHANNELS
     model = type(coco_model)(config)
+    if cfg.drop_path_rate > 0:
+        timm_wrapper = model.model.backbone.model
+        timm_wrapper._backbone = timm.create_model(
+            MAMMO_CLIP_TIMM_NAME, pretrained=False, features_only=True, out_indices=(2, 3, 4),
+            drop_path_rate=cfg.drop_path_rate,
+        )
+        if cfg.freeze_backbone_bn:
+            timm_wrapper.freeze_batch_norm_2d()
     _transfer_matching_weights(coco_model, model, skip_prefix="model.backbone.")
     backbone = model.model.backbone.model._backbone
     missing = load_timm_backbone_weights(backbone, mammo_clip_timm_weights(Path(cfg.pretrained_dir)))

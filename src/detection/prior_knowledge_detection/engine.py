@@ -1,5 +1,6 @@
 import json
 import math
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -13,6 +14,11 @@ from src.detection.prior_knowledge_detection.config import PriorDetectionConfig
 from src.detection.prior_knowledge_detection.data import ZoneMaskDataset, ZoneWeightedDataset
 from src.detection.prior_knowledge_detection.folds import assign_folds, prior_splits
 from src.detection.prior_knowledge_detection.losses import enable_box_weighted_loss
+from src.detection.prior_knowledge_detection.zone_copypaste import (
+    ZoneCopyPasteDataset,
+    ZoneCopyPasteSampler,
+    build_or_load_zone_copypaste_cache,
+)
 from src.detection.prior_knowledge_detection.zone_seg import ZoneSegDetector
 from src.detection.prior_knowledge_detection.zones import load_box_weights
 from src.detection.torchvision_models import TORCHVISION_PREFIX
@@ -50,7 +56,24 @@ class PriorDetectionTrainer(DetectionTrainer):
         self.splits = prior_splits(records, cfg)
         self._log_split_summary()
         self._save_folds(records)
-        self.train_sampler = BalancedSampler(self.splits["train"], cfg.neg_per_pos, cfg.seed)
+        self.zone_cp_cache = None
+        if cfg.zone_copypaste_ratio > 0:
+            cache_path = Path(cfg.zone_copypaste_cache or (self.run_dir / "zone_copypaste_cache.pkl"))
+            zmodel_path = Path(cfg.zone_copypaste_zone_model) if cfg.zone_copypaste_zone_model else None
+            self.zone_cp_cache = build_or_load_zone_copypaste_cache(
+                self.splits["train"], cfg.image_root, cfg.class_names, cache_path, cfg.seed, zmodel_path
+            )
+            self.train_sampler = ZoneCopyPasteSampler(
+                self.splits["train"], cfg.neg_per_pos, cfg.seed, cfg.zone_copypaste_ratio, set(self.zone_cp_cache["target_sites"])
+            )
+            print(
+                f"zone_copypaste active: {len(self.zone_cp_cache['lesion_bank'])} lesions, "
+                f"{len(self.zone_cp_cache['target_sites'])} target normals | per epoch: "
+                f"real_pos={len(self.train_sampler.positives)} synth_pos={self.train_sampler.num_synthetic} "
+                f"pure_neg={self.train_sampler.num_pure_negatives}"
+            )
+        else:
+            self.train_sampler = BalancedSampler(self.splits["train"], cfg.neg_per_pos, cfg.seed)
         self.train_loader = self._loader("train", sampler=self.train_sampler, augment=cfg.augment)
         self.val_loader = self._loader("val")
         self._log_lever_targets()
@@ -67,11 +90,17 @@ class PriorDetectionTrainer(DetectionTrainer):
 
     def _dataset(self, split: str, augment: bool) -> Dataset:
         records, cfg = self.splits[split], self.cfg
+        if split == "train" and self.zone_cp_cache is not None:
+            calc_id = cfg.class_names.index("Calcification") if "Calcification" in cfg.class_names else -1
+            return ZoneCopyPasteDataset(
+                records, cfg.image_root, cfg.canvas_hw, augment, cfg.input_mode, self.zone_cp_cache,
+                fz_prob=cfg.zone_copypaste_fz_prob, max_bg_diff=cfg.zone_copypaste_max_bg_diff, calc_label_id=calc_id,
+            )
         if split == "train" and cfg.lever == "zone_loss":
             return ZoneWeightedDataset(records, cfg.image_root, cfg.canvas_hw, augment, load_box_weights(cfg))
         if split == "train" and cfg.lever == "zone_seg":
             return ZoneMaskDataset(records, cfg.image_root, cfg.canvas_hw, augment, cfg.zone_mask_dir)
-        return MammoDetectionDataset(records, cfg.image_root, cfg.canvas_hw, augment)
+        return MammoDetectionDataset(records, cfg.image_root, cfg.canvas_hw, augment, cfg.input_mode)
 
     def _loader(self, split: str, sampler: BalancedSampler | None = None, augment: bool = False) -> DataLoader:
         return DataLoader(
