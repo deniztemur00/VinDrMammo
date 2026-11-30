@@ -35,6 +35,10 @@ class DetectionConfig:
 
     model_name: str = "PekingU/rtdetr_v2_r50vd"
     backbone: str = "resnet50_coco"
+    input_mode: str = "three_channel"
+    freeze_backbone_bn: bool = True
+    trainable_backbone_layers: int = 3
+    drop_path_rate: float = 0.0
     pretrained_dir: str = "/home/deniztemur/Results/Detection/pretrained"
     epochs: int = 50
     batch_size: int = 4

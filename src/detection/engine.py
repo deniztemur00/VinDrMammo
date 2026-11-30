@@ -13,7 +13,7 @@ from tqdm import tqdm
 
 from src.detection.config import DetectionConfig
 from src.detection.data import BalancedSampler, MammoDetectionDataset, collate, load_records, split_records
-from src.detection.metrics import compute_curves, compute_metrics
+from src.detection.metrics import compute_curves, compute_metrics, froc_recalls
 from src.detection.model import (
     ModelEMA,
     build_model,
@@ -81,7 +81,7 @@ class DetectionTrainer:
         )
 
     def _loader(self, split: str, sampler: BalancedSampler | None = None, augment: bool = False) -> DataLoader:
-        dataset = MammoDetectionDataset(self.splits[split], self.cfg.image_root, self.cfg.canvas_hw, augment)
+        dataset = MammoDetectionDataset(self.splits[split], self.cfg.image_root, self.cfg.canvas_hw, augment, self.cfg.input_mode)
         return DataLoader(
             dataset,
             batch_size=self.cfg.batch_size,
@@ -185,6 +185,8 @@ class DetectionTrainer:
             labels = to_hf_labels(targets, self.cfg.canvas_hw, self.device)
             with torch.autocast("cuda", dtype=self.amp_dtype):
                 outputs = self.model(pixel_values=self.normalize(images.to(self.device, non_blocking=True)), labels=labels)
+            if not torch.isfinite(outputs.loss):
+                raise FloatingPointError(f"non-finite loss at epoch {epoch + 1} batch {batch_idx}: {outputs.loss_dict}")
             (outputs.loss / self.cfg.grad_accum_steps).backward()
 
             if (batch_idx + 1) % self.cfg.grad_accum_steps == 0 or batch_idx + 1 == num_batches:
@@ -222,6 +224,10 @@ class DetectionTrainer:
             predictions += [dict(t, **p) for t, p in zip(targets, batch_preds)]
             ground_truths += [{"boxes": t["boxes"], "labels": t["labels"]} for t in targets]
         metrics = compute_metrics(predictions, ground_truths, self.cfg.class_names, self.cfg.froc_iou)
+        agnostic_preds = [class_agnostic_nms(p, 0.3) for p in predictions]
+        agnostic = froc_recalls(agnostic_preds, [g["boxes"] for g in ground_truths], self.cfg.froc_iou)
+        metrics["agnostic/froc@0.5"] = agnostic[0.5]
+        metrics["agnostic/froc@1.0"] = agnostic[1.0]
         return metrics, predictions, ground_truths
 
     def _log_epoch(self, epoch: int, losses: dict, metrics: dict, seconds: float) -> None:
@@ -241,7 +247,9 @@ class DetectionTrainer:
         print(
             f"epoch {epoch + 1}: loss={losses['loss']:.4f} "
             f"map50={metrics['map50']:.4f} froc_mean={metrics['froc_mean']:.4f} "
-            f"froc@0.5={metrics['froc@0.5']:.4f} ({seconds / 60:.1f} min)"
+            f"froc@0.5={metrics['froc@0.5']:.4f} "
+            f"agn@0.5/1.0={metrics.get('agnostic/froc@0.5', float('nan')):.4f}/{metrics.get('agnostic/froc@1.0', float('nan')):.4f} "
+            f"({seconds / 60:.1f} min)"
         )
 
     def report(self, split: str, checkpoint: str = "best") -> dict[str, float]:

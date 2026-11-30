@@ -46,7 +46,15 @@ MAMMO_CLIP_STAGE_CHANNELS = [64, 176, 512]
 
 def build_model(cfg: DetectionConfig) -> nn.Module:
     if cfg.model_name.startswith(TORCHVISION_PREFIX):
-        return TorchvisionDetector.from_coco(cfg.model_name.removeprefix(TORCHVISION_PREFIX), len(cfg.class_names), cfg.canvas_hw)
+        return TorchvisionDetector.from_coco(
+            cfg.model_name.removeprefix(TORCHVISION_PREFIX),
+            len(cfg.class_names),
+            cfg.canvas_hw,
+            pretrained_dir=cfg.pretrained_dir,
+            freeze_backbone_bn=cfg.freeze_backbone_bn,
+            trainable_backbone_layers=cfg.trainable_backbone_layers,
+            drop_path_rate=cfg.drop_path_rate,
+        )
     if cfg.model_name.startswith(ULTRALYTICS_PREFIX):
         return UltralyticsDetector(cfg.model_name.removeprefix(ULTRALYTICS_PREFIX), cfg.class_names, cfg.pretrained_dir)
     if is_grounding_model(cfg.model_name):
@@ -72,7 +80,8 @@ def _with_mammo_clip_backbone(coco_model: PreTrainedModel, cfg: DetectionConfig)
     config = copy.deepcopy(coco_model.config)
     # timm's own BN freezing keeps the SiLU inside BatchNormAct2d; RT-DETR's replace_batch_norm would drop it
     config.backbone_config = TimmBackboneConfig(
-        backbone=MAMMO_CLIP_TIMM_NAME, out_indices=(2, 3, 4), use_pretrained_backbone=False, freeze_batch_norm_2d=True
+        backbone=MAMMO_CLIP_TIMM_NAME, out_indices=(2, 3, 4), use_pretrained_backbone=False,
+        freeze_batch_norm_2d=cfg.freeze_backbone_bn,
     )
     config.freeze_backbone_batch_norms = False
     config.encoder_in_channels = MAMMO_CLIP_STAGE_CHANNELS
@@ -96,10 +105,10 @@ def _transfer_matching_weights(source: nn.Module, target: nn.Module, skip_prefix
 
 
 def pixel_normalizer(cfg: DetectionConfig):
-    if cfg.backbone == "mammo_clip_b5":
-        return lambda images: (images - MAMMO_CLIP_MEAN) / MAMMO_CLIP_STD
     if cfg.model_name.startswith((TORCHVISION_PREFIX, ULTRALYTICS_PREFIX)):
         return lambda images: images
+    if cfg.backbone == "mammo_clip_b5":
+        return lambda images: (images - MAMMO_CLIP_MEAN) / MAMMO_CLIP_STD
     stats = hf_processor_normalization(cfg.model_name)
     if stats is None:
         return lambda images: images
@@ -135,7 +144,8 @@ def build_param_groups(model: nn.Module, cfg: DetectionConfig) -> list[dict]:
     groups: dict[tuple[bool, bool], list[nn.Parameter]] = {}
     for name, param in model.named_parameters():
         if param.requires_grad:
-            key = ("backbone" in name, param.ndim <= 1)
+            is_backbone = "backbone" in name and "fpn" not in name
+            key = (is_backbone, param.ndim <= 1)
             groups.setdefault(key, []).append(param)
     return [
         {
@@ -149,6 +159,12 @@ def build_param_groups(model: nn.Module, cfg: DetectionConfig) -> list[dict]:
 
 def build_optimizer(model: nn.Module, cfg: DetectionConfig) -> torch.optim.Optimizer:
     groups = build_param_groups(model, cfg)
+    summary = [(round(g["lr"], 8), g["weight_decay"], sum(p.numel() for p in g["params"])) for g in groups]
+    frozen_bn = sum(1 for m in model.modules() if "FrozenBatchNorm" in type(m).__name__)
+    train_bn = sum(
+        1 for m in model.modules() if isinstance(m, nn.BatchNorm2d) and m.weight is not None and m.weight.requires_grad
+    )
+    print(f"optimizer {cfg.optimizer} groups(lr,wd,params)={summary} | bn trainable={train_bn} frozen={frozen_bn} | input={cfg.input_mode}")
     if cfg.optimizer == "sgd":
         return torch.optim.SGD(groups, lr=cfg.lr, momentum=cfg.momentum)
     if cfg.optimizer == "adamw":

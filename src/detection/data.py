@@ -105,10 +105,12 @@ class MammoDetectionDataset(Dataset):
         image_root: str,
         canvas_hw: tuple[int, int],
         augment: bool = False,
+        input_mode: str = "three_channel",
     ) -> None:
         self.records = records
         self.image_root = Path(image_root)
         self.canvas_hw = canvas_hw
+        self.input_mode = input_mode
         self.augmentations = build_augmentations() if augment else None
         self.clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
 
@@ -144,6 +146,8 @@ class MammoDetectionDataset(Dataset):
         return torch.from_numpy(image).permute(2, 0, 1).float().div_(255.0), target
 
     def to_three_channels(self, image: np.ndarray) -> np.ndarray:
+        if self.input_mode == "grayscale_3x":
+            return np.repeat(image[..., None], 3, axis=-1)
         return np.stack([image, self.clahe.apply(image), cv2.GaussianBlur(image, (5, 5), 1.0)], axis=-1)
 
 
