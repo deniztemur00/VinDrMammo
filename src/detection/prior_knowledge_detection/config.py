@@ -31,6 +31,12 @@ class PriorDetectionConfig(DetectionConfig):
     zone_copypaste_fz_prob: float = 0.5
     zone_copypaste_max_bg_diff: float = 25.0
 
+    mil_loss_weight: float = 0.0
+    mil_topk: int = 3
+    mil_temp: float = 2.0
+    birads2_mil_weight: float = 1.0
+    birads2_sample_weight: float = 1.0
+
     def __post_init__(self) -> None:
         if self.lever not in LEVERS:
             raise ValueError(f"lever must be one of {LEVERS}, got {self.lever}")

@@ -14,6 +14,7 @@ from src.detection.prior_knowledge_detection.config import PriorDetectionConfig
 from src.detection.prior_knowledge_detection.data import ZoneMaskDataset, ZoneWeightedDataset
 from src.detection.prior_knowledge_detection.folds import assign_folds, prior_splits
 from src.detection.prior_knowledge_detection.losses import enable_box_weighted_loss
+from src.detection.prior_knowledge_detection.mil import BiradsWeightedSampler, compute_mil_loss, load_image_birads
 from src.detection.prior_knowledge_detection.zone_copypaste import (
     ZoneCopyPasteDataset,
     ZoneCopyPasteSampler,
@@ -56,6 +57,7 @@ class PriorDetectionTrainer(DetectionTrainer):
         self.splits = prior_splits(records, cfg)
         self._log_split_summary()
         self._save_folds(records)
+        self.birads_map = load_image_birads(cfg.csv_path) if (cfg.mil_loss_weight > 0 or cfg.birads2_sample_weight != 1.0) else {}
         self.zone_cp_cache = None
         if cfg.zone_copypaste_ratio > 0:
             cache_path = Path(cfg.zone_copypaste_cache or (self.run_dir / "zone_copypaste_cache.pkl"))
@@ -72,8 +74,28 @@ class PriorDetectionTrainer(DetectionTrainer):
                 f"real_pos={len(self.train_sampler.positives)} synth_pos={self.train_sampler.num_synthetic} "
                 f"pure_neg={self.train_sampler.num_pure_negatives}"
             )
+        elif cfg.birads2_sample_weight != 1.0:
+            self.train_sampler = BiradsWeightedSampler(
+                self.splits["train"], cfg.neg_per_pos, cfg.seed, self.birads_map, cfg.birads2_sample_weight
+            )
+            print(
+                f"birads2_sampler active: pos={len(self.train_sampler.positives)} neg/ep={self.train_sampler.num_negatives} "
+                f"(pool={len(self.train_sampler.negatives)}, birads2={self.train_sampler.birads2_neg_count}, "
+                f"birads2_w={cfg.birads2_sample_weight})"
+            )
         else:
             self.train_sampler = BalancedSampler(self.splits["train"], cfg.neg_per_pos, cfg.seed)
+        if cfg.mil_loss_weight > 0:
+            tr = self.splits["train"]
+            b = tr.image_id.map(self.birads_map).fillna("")
+            n_pos = int(tr.is_positive.sum())
+            n_b2 = int((~tr.is_positive & (b == "BI-RADS 2")).sum())
+            n_b1 = int((~tr.is_positive & (b == "BI-RADS 1")).sum())
+            n_mask = int((~tr.is_positive & ~b.isin(["BI-RADS 1", "BI-RADS 2"])).sum())
+            print(
+                f"mil_loss active: w={cfg.mil_loss_weight} topk={cfg.mil_topk} temp={cfg.mil_temp} "
+                f"birads2_w={cfg.birads2_mil_weight} | train pos={n_pos} b1_neg={n_b1} b2_neg={n_b2} masked={n_mask}"
+            )
         self.train_loader = self._loader("train", sampler=self.train_sampler, augment=cfg.augment)
         self.val_loader = self._loader("val")
         self._log_lever_targets()
@@ -154,14 +176,26 @@ class PriorDetectionTrainer(DetectionTrainer):
                 label.update({k: target[k].to(self.device) for k in EXTRA_TARGET_KEYS if k in target})
             with torch.autocast("cuda", dtype=self.amp_dtype):
                 outputs = self.model(pixel_values=self.normalize(images.to(self.device, non_blocking=True)), labels=labels)
-            if not torch.isfinite(outputs.loss):
-                raise FloatingPointError(f"non-finite loss at epoch {epoch + 1} batch {batch_idx}: {outputs.loss_dict}")
-            (outputs.loss / self.cfg.grad_accum_steps).backward()
+            total_loss = outputs.loss
+            loss_dict = dict(outputs.loss_dict)
+            if self.cfg.mil_loss_weight > 0:
+                if getattr(outputs, "logits", None) is None:
+                    raise RuntimeError("mil_loss_weight > 0 requires model outputs to include .logits")
+                mil = compute_mil_loss(
+                    outputs.logits, targets, self.splits["train"], self.birads_map,
+                    self.cfg.mil_topk, self.cfg.mil_temp, self.cfg.birads2_mil_weight,
+                    denoising_meta_values=getattr(outputs, "denoising_meta_values", None),
+                )
+                total_loss = total_loss + self.cfg.mil_loss_weight * mil
+                loss_dict["mil"] = mil.detach()
+            if not torch.isfinite(total_loss):
+                raise FloatingPointError(f"non-finite loss at epoch {epoch + 1} batch {batch_idx}: {loss_dict}")
+            (total_loss / self.cfg.grad_accum_steps).backward()
 
             if (batch_idx + 1) % self.cfg.grad_accum_steps == 0 or batch_idx + 1 == num_batches:
                 self._optimizer_step()
 
-            losses = {"loss": outputs.loss.item(), **{k: v.item() for k, v in outputs.loss_dict.items()}}
+            losses = {"loss": total_loss.item(), **{k: v.item() for k, v in loss_dict.items()}}
             for key, value in losses.items():
                 totals[key] = totals.get(key, 0.0) + value
             progress.set_postfix(loss=f"{losses['loss']:.3f}", lr=f"{self.scheduler.get_last_lr()[0]:.2e}")
