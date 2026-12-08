@@ -3,15 +3,23 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+from types import SimpleNamespace
+
 import numpy as np
 import torch
 
+from src.detection.data import fit_to_canvas, mirror_horizontally
 from src.detection.sota.config import SotaConfig
 from src.detection.sota.data import (
     assign_roi_targets,
     canonicalize_image_and_boxes,
     cut_dual_native_crops,
     sync_augment_crops,
+)
+from src.detection.sota.inference import (
+    EnsembleSotaPipeline,
+    unflip_canvas_boxes_vertical,
+    wbf_fuse_passes,
 )
 from src.detection.sota.model import DualContextStage2, build_stage2_optimizer, fuse_predictions
 
@@ -111,12 +119,88 @@ def check_model_guards_forward_and_roundtrip() -> None:
     print("  [PASS] DualContextStage2 BN guard, LR audit, fwd/bwd, fusion, save/load round-trip", flush=True)
 
 
+def check_vflip_tta_and_wbf_ensemble() -> None:
+    for lat, (sh, sw) in [("L", (2800, 1200)), ("R", (1800, 1400))]:
+        gt = np.array([[220.0, 410.0, 510.0, 740.0]], dtype=np.float32)
+        img = np.zeros((sh, sw), dtype=np.uint8)
+        b = gt.copy()
+        if lat == "R":
+            img, b = mirror_horizontally(img, b)
+        resized, b_res, scale = fit_to_canvas(img, b, (2048, 1024))
+        rh = float(resized.shape[0])
+        b_flip = unflip_canvas_boxes_vertical(b_res, rh)
+        kb = unflip_canvas_boxes_vertical(b_flip, rh) / float(scale)
+        if lat == "R":
+            x1, x2 = kb[:, 0].copy(), kb[:, 2].copy()
+            kb[:, 0], kb[:, 2] = float(sw) - x2, float(sw) - x1
+        assert float(np.abs(kb - gt).max()) < 1e-4
+
+    p1 = {
+        "boxes": np.array([[100.0, 100.0, 200.0, 200.0], [400.0, 400.0, 460.0, 460.0]], dtype=np.float32),
+        "scores": np.array([0.8, 0.4], dtype=np.float32),
+        "logits": np.array([[1.386, -2.0, -2.0, -2.0], [-2.0, -0.405, -2.0, -2.0]], dtype=np.float32),
+        "labels": np.array([0, 1], dtype=np.int64),
+    }
+    p2 = {
+        "boxes": np.array([[104.0, 98.0, 202.0, 202.0]], dtype=np.float32),
+        "scores": np.array([0.6], dtype=np.float32),
+        "logits": np.array([[0.405, -2.0, -2.0, -2.0]], dtype=np.float32),
+        "labels": np.array([0], dtype=np.int64),
+    }
+    fused = wbf_fuse_passes([p1, p2], cluster_iou=0.55, final_nms_iou=0.3, top_k=10)
+    assert len(fused["boxes"]) == 2
+    assert abs(float(fused["scores"][0]) - 0.7) < 1e-5
+    assert abs(float(fused["scores"][1]) - 0.2) < 1e-5
+    assert int(fused["labels"][0]) == 0
+    assert len(wbf_fuse_passes([])["boxes"]) == 0
+
+    class _DummyStage1(torch.nn.Module):
+        def forward(self, pixel_values: torch.Tensor):
+            bsz = pixel_values.shape[0]
+            logits = torch.full((bsz, 3, 4), -2.0, device=pixel_values.device)
+            logits[:, 0, 0] = 1.2
+            logits[:, 1, 1] = 0.5
+            boxes = torch.tensor(
+                [[0.30, 0.30, 0.12, 0.08], [0.60, 0.55, 0.10, 0.08], [0.45, 0.70, 0.08, 0.06]],
+                device=pixel_values.device,
+            ).unsqueeze(0).expand(bsz, -1, -1)
+            return SimpleNamespace(logits=logits, pred_boxes=boxes)
+
+    class _DummyStage2(torch.nn.Module):
+        def forward(self, c_tight: torch.Tensor, c_wide: torch.Tensor):
+            n = c_tight.shape[0]
+            return torch.full((n,), 0.4, device=c_tight.device), torch.zeros((n, 4), device=c_tight.device)
+
+    cfg = SotaConfig(crop_size=64, canvas_height=256, canvas_width=128)
+    raw = np.random.randint(0, 255, size=(240, 140), dtype=np.uint8)
+    for use_tta in (False, True):
+        pipe = EnsembleSotaPipeline(
+            stage1_dirs=[],
+            stage2_dirs=[],
+            cfg=cfg,
+            device="cpu",
+            vflip_tta=use_tta,
+            stage1_models=[_DummyStage1(), _DummyStage1()],
+            stage2_models=[_DummyStage2(), _DummyStage2()],
+        )
+        for lat in ("L", "R"):
+            res = pipe.predict_array(raw, laterality=lat, return_raw=True)
+            assert set(res.keys()) == {"agnostic", "four_class", "proposals"}
+            assert len(res["agnostic"]["boxes"]) > 0
+            b = res["agnostic"]["boxes"]
+            assert (b[:, 0] >= 0).all() and (b[:, 2] <= raw.shape[1]).all()
+            assert (b[:, 1] >= 0).all() and (b[:, 3] <= raw.shape[0]).all()
+            assert (res["agnostic"]["scores"] >= 0).all() and (res["agnostic"]["scores"] <= 1).all()
+    print("  [PASS] pre-pad vflip TTA geometry, WBF fusion, and EnsembleSotaPipeline", flush=True)
+
+
 def main() -> None:
     print("Running src.detection.sota sanity suite...", flush=True)
     check_mirror_roundtrip()
     check_multilabel_and_birads_masking()
     check_dual_crops_and_sync_aug()
     check_model_guards_forward_and_roundtrip()
+    check_vflip_tta_and_wbf_ensemble()
     print("ALL SOTA SANITY CHECKS PASSED.", flush=True)
 
 
