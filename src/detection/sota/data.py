@@ -13,6 +13,7 @@ from torch.utils.data import Dataset
 from torchvision.ops import box_iou
 
 from src.detection.second_look.crops import crop_windows, cut_crops
+from src.detection.data import resolve_image_path
 from src.detection.sota.config import SotaConfig
 
 
@@ -179,9 +180,10 @@ class DualContextRoiDataset(Dataset):
         cfg = self.cfg
         rec = self.records.iloc[idx]
         rng = np.random.default_rng(cfg.seed + self.epoch * 100003 + idx)
-        raw = cv2.imread(str(self.image_root / rec.study_id / f"{rec.image_id}.png"), cv2.IMREAD_GRAYSCALE)
+        img_path = resolve_image_path(rec, self.image_root)
+        raw = cv2.imread(str(img_path), cv2.IMREAD_GRAYSCALE)
         if raw is None:
-            raise FileNotFoundError(f"Missing PNG {rec.study_id}/{rec.image_id}.png")
+            raise FileNotFoundError(f"Missing PNG {img_path}")
         mm = float(self.spacing.get(rec.image_id, 0.085))
         gt_b = rec.boxes.astype(np.float32)
         gt_l = rec.labels.astype(np.int64)

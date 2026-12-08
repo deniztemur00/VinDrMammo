@@ -14,11 +14,17 @@ from src.detection.config import DetectionConfig
 BOX_COLUMNS = ["crp_xmin", "crp_ymin", "crp_xmax", "crp_ymax"]
 
 
+def resolve_image_path(record, image_root: Path) -> Path:
+    img_path = record["image_path"] if isinstance(record, pd.Series) and "image_path" in record.index else getattr(record, "image_path", None)
+    if img_path is not None and pd.notna(img_path):
+        return Path(str(img_path))
+    return image_root / record.study_id / f"{record.image_id}.png"
+
+
 def load_records(cfg: DetectionConfig) -> pd.DataFrame:
     df = pd.read_csv(cfg.csv_path)
-    images = df.drop_duplicates("image_id").set_index("image_id")[
-        ["study_id", "laterality", "view_position", "split"]
-    ]
+    meta_cols = [c for c in ["dataset", "study_id", "laterality", "view_position", "split", "image_path"] if c in df.columns]
+    images = df.drop_duplicates("image_id").set_index("image_id")[meta_cols]
     findings = df.assign(category=df.finding_categories.apply(ast.literal_eval)).explode("category")
     findings = findings[findings.category != "No Finding"]
     findings = findings.assign(label_name=findings.category.map(cfg.class_map))
@@ -45,14 +51,21 @@ def _empty_labels_if_missing(value) -> np.ndarray:
 
 
 def split_records(records: pd.DataFrame, cfg: DetectionConfig) -> dict[str, pd.DataFrame]:
+    if getattr(cfg, "exclude_untargeted_only", False):
+        records = records[~(records.has_untargeted & ~records.is_positive)]
     training = records[records.split == "training"]
     if cfg.overfit_images:
         subset = _limit(training, cfg.overfit_images, cfg.seed).reset_index(drop=True)
         return {"train": subset, "val": subset, "test": subset}
-    val_studies = _sample_val_studies(training, cfg.val_fraction, cfg.seed)
+    val_datasets = getattr(cfg, "val_datasets", None)
+    if "dataset" in training.columns and val_datasets:
+        val_pool = training[training.dataset.isin(val_datasets)]
+    else:
+        val_pool = training
+    val_studies = _sample_val_studies(val_pool, cfg.val_fraction, cfg.seed)
     splits = {
         "train": training[~training.study_id.isin(val_studies)],
-        "val": training[training.study_id.isin(val_studies)],
+        "val": val_pool[val_pool.study_id.isin(val_studies)],
         "test": records[records.split == "test"],
     }
     if cfg.limit_images:
@@ -119,7 +132,10 @@ class MammoDetectionDataset(Dataset):
 
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, dict]:
         record = self.records.iloc[idx]
-        image = cv2.imread(str(self.image_root / record.study_id / f"{record.image_id}.png"), cv2.IMREAD_GRAYSCALE)
+        img_path = resolve_image_path(record, self.image_root)
+        image = cv2.imread(str(img_path), cv2.IMREAD_GRAYSCALE)
+        if image is None:
+            raise FileNotFoundError(f"Missing image: {img_path}")
         source_width = image.shape[1]
         boxes, labels = record.boxes.copy(), record.labels.copy()
 

@@ -8,10 +8,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CLASS_SETS: dict[str, dict[str, str]] = {
     "mass_calc": {
         "Mass": "Mass",
+        "Calcification": "Calcification",
         "Suspicious Calcification": "Calcification",
     },
     "four_class": {
         "Mass": "Mass",
+        "Calcification": "Calcification",
         "Suspicious Calcification": "Calcification",
         "Asymmetry": "Asymmetry",
         "Focal Asymmetry": "Asymmetry",
@@ -27,6 +29,8 @@ class DetectionConfig:
     image_root: str = "/home/deniztemur/Dataset/vindrmammo_findings_dataset_cropped"
     output_dir: str = "/home/deniztemur/Results/Detection"
     class_set: str = "mass_calc"
+    exclude_untargeted_only: bool = True
+    val_datasets: tuple[str, ...] = ("VinDr-Mammo",)
 
     canvas_height: int = 2048
     canvas_width: int = 1024

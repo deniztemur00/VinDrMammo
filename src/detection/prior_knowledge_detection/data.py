@@ -6,7 +6,7 @@ import pandas as pd
 import SimpleITK as sitk
 import torch
 
-from src.detection.data import MammoDetectionDataset, fit_to_canvas, mirror_horizontally, pad_to_canvas
+from src.detection.data import MammoDetectionDataset, fit_to_canvas, mirror_horizontally, pad_to_canvas, resolve_image_path
 from src.detection.prior_knowledge_detection.config import IGNORE_ZONE
 from src.detection.prior_knowledge_detection.zones import BoxKey, record_box_weights
 
@@ -54,7 +54,7 @@ class ZoneMaskDataset(MammoDetectionDataset):
 
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, dict]:
         record = self.records.iloc[idx]
-        image = cv2.imread(str(self.image_root / record.study_id / f"{record.image_id}.png"), cv2.IMREAD_GRAYSCALE)
+        image = cv2.imread(str(resolve_image_path(record, self.image_root)), cv2.IMREAD_GRAYSCALE)
         source_width = image.shape[1]
         boxes, labels = record.boxes.copy(), record.labels.copy()
 

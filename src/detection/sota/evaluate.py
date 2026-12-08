@@ -13,6 +13,7 @@ from torchvision.ops import nms
 
 from src.detection.contrastive_crossview.matching import fold_froc
 from src.detection.contrastive_crossview.pooled import paired
+from src.detection.data import resolve_image_path
 from src.detection.sota.config import SotaConfig
 from src.detection.sota.data import canonicalize_image_and_boxes, cut_dual_native_crops
 from src.detection.sota.model import DualContextStage2, LOGIT_EPS, fuse_predictions
@@ -45,7 +46,7 @@ def score_proposals_with_stage2(
                 "s2_cls": np.zeros((0, num_classes), dtype=np.float32),
             }
             continue
-        raw = cv2.imread(str(image_root / rec.study_id / f"{rec.image_id}.png"), cv2.IMREAD_GRAYSCALE)
+        raw = cv2.imread(str(resolve_image_path(rec, image_root)), cv2.IMREAD_GRAYSCALE)
         img, boxes_can = canonicalize_image_and_boxes(raw, boxes_orig, rec.laterality)
         mm = float(spacing.get(rec.image_id, 0.085))
         c_tight, c_wide = cut_dual_native_crops(img, boxes_can, mm, cfg, device=device)
