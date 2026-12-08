@@ -1,6 +1,6 @@
 # SOTA Mammography Detection Pipeline (`src/detection/sota`)
 
-Two-stage single-image (**Track 1**) mammography detection architecture pairing a global transformer proposal detector (**RT-DETRv2-R50vd**) with a native-resolution **Dual-Context Multi-Task UPMC Mammo-CLIP B5** Stage-2 refiner.
+Two-stage single-image (**Track 1**) mammography detection architecture pairing a global transformer proposal detector (**RT-DETRv2-R50vd**) with a native-resolution **Dual-Context Multi-Task UPMC Mammo-CLIP B5** Stage-2 refiner, plus **5-fold WBF ensembling + pre-pad vertical-flip TTA** inference.
 
 ## Architecture
 
@@ -9,6 +9,7 @@ Breast-cropped native PNG (8-bit, R mirrored to chest-wall-left)
   │
   ├──► Stage 1: RT-DETRv2-R50vd (2048×1024, 3-ch [raw, CLAHE, blur], 24 ep)
   │      └─► Top-30 agnostic-NMS-0.3 boxes + continuous 4-class logits z_s1[0..3]
+  │          (5-fold × 2 pre-pad vflip TTA -> WBF IoU 0.55 -> Top-25)
   │
   └──► Stage 2: Shared UPMC Mammo-CLIP B5 (116 FrozenBatchNorm2d, drop_path=0.2)
          ├─ Tight crop (1.5× box, min 10 mm → 384×384 native grayscale_3x)
@@ -16,23 +17,21 @@ Breast-cropped native PNG (8-bit, R mirrored to chest-wall-left)
          └─ LayerNorm(4096) → Linear(512) → GELU → Dropout(0.3)
               ├─ Head A: z_obj (binary lesionness; jittered GT + BI-RADS-2 hard negatives)
               └─ Head B: z_cls[0..3] (multi-label 4-class sigmoid; resolves multi-label GT collisions)
+              (averaged across 5 folds × 2 vflip TTA passes)
 
-Inference Fusion (Single-View Track 1, NO TTA):
-  • Class-agnostic FROC: sigmoid(w · max_c z_s1[c] + (1 - w) · z_obj)
+Inference Fusion:
+  • Class-agnostic FROC: sigmoid(w · logit(s1_score) + (1 - w) · z_obj)
   • 4-class mAP50:       sigmoid(w · z_s1[c] + (1 - w) · (z_obj + 0.5 · z_cls[c]))
 ```
 
-## Verified Fold-0 Benchmarks (3,204 Val Images, 325 Unique / 356 Exploded GT Boxes)
+## Verified Benchmarks (5-Fold CV & One-Shot Official 4,000-Image Test)
 
-Official 4,000-image test split stays **LOCKED** until 5-fold confirmation completes.
-
-| Model (Single Model, NO TTA) | Track 1 `@0.5 / @1.0` | Track 2 (`+ Rule B`) `@0.5 / @1.0` | All-Img 4-cls mAP50 | Lesion-Only 4-cls mAP50 | Agnostic AP50 (ALL / LES) |
-|---|---:|---:|---:|---:|---:|
-| Baseline `RetinaNet-R50` | 0.665 / 0.723 | 0.692 / 0.760 | 0.177 | 0.250 | — |
-| Stage 1 `RT-DETRv2-R50` (24 ep) | 0.668 / 0.775 | 0.659 / 0.766 | 0.175 *(0.162 top-30)* | 0.259 | 0.259 / 0.468 |
-| `RT-DETRv2-R50 + s2e5` (1-scale binary S2) | 0.689 / 0.800 | 0.720 / 0.819 | 0.180 | 0.263 | 0.282 / 0.475 |
-| **SOTA (`w=0.5 logit`, ep 8 EMA)** | **0.714 / 0.803** *(FROC mean 0.697, `@2.0` 0.883)* | **0.717 / 0.822** *(p=0.017 vs `s2e5 x2`)* | **0.2033** *(M .435 C .327 A .034 D .017)* | **0.3116** *(M .648 C .444 A .109 D .046)* | **0.294 / 0.480** |
-| **SOTA (`w=0.7 logit`, ep 8 EMA)** | **0.723 / 0.800** | 0.714 / 0.809 | **0.2011** *(M .438 C .329 A .029 D .009)* | **0.3207** *(M .659 C .460 A .120 D .044)* | **0.295 / 0.490** |
+| Split / Configuration | Track 1 `@0.5 / @1.0` | Track 2 (`+ Rule B`) `@0.5 / @1.0` | 4-View Anat `@0.5 / @1.0` | ALL 4-cls mAP50 | LES 4-cls mAP50 (`w=0.5`/`0.7`) | Agnostic AP50 (ALL / LES) |
+|---|---:|---:|---:|---:|---:|---:|
+| **5-Fold OOF CV** (`16,000` imgs, single model, NO TTA) | 0.7440 / 0.8315 | 0.7649 / 0.8500 | 0.7732 / 0.8494 | 0.1998 | 0.3021 / — | 0.3149 / 0.5125 |
+| **Official Test** (`4,000` imgs, Single-Fold mean, NO TTA) | 0.8085 / 0.8738 | 0.8232 / 0.8846 | — | 0.2376 | 0.3275 / 0.3425 | 0.3524 / 0.5330 |
+| **Official Test — 5-Fold Ensemble (NO TTA, 5 passes)** | 0.8109 / 0.8889 | 0.8251 / 0.9031 | 0.8274 / 0.8983 | **0.2702** | **0.3701 / 0.3837** | **0.3681 / 0.5678** |
+| **Official Test — 5-Fold + `×2` VFlip TTA (10 passes)** | **0.8132 / 0.9031** | **0.8369 / 0.9054** | **0.8463 / 0.9078** | 0.2625 | 0.3637 / 0.3671 | 0.3672 / 0.5605 |
 
 ## Files
 
@@ -44,7 +43,7 @@ Official 4,000-image test split stays **LOCKED** until 5-fold confirmation compl
 | `model.py` | `DualContextStage2` (UPMC B5 + FrozenBN guard + Heads A/B), optimizer audit, logit/blend fusion |
 | `evaluate.py` | FROC (`@0.5/@1.0`), 4-class & agnostic mAP50 (all-img & lesion-only), BI-RADS FA audit, CSV export |
 | `engine.py` | `DualContextTrainer` with mandatory overfit gate, atomic `resume.pt`, EMA, schema-safe CSV logs |
-| `inference.py` | `SingleImageSotaPipeline` end-to-end single-image predictor |
+| `inference.py` | `EnsembleSotaPipeline` (5-fold WBF + pre-pad vflip TTA + batched dataset mode), `SingleImageSotaPipeline`, CLI |
 | `main.py` | CLI entry point (`extract`, `overfit`, `train`, `eval`) |
 | `sanity.py` | Fast unit & pre-flight verification suite |
 
@@ -67,4 +66,19 @@ PYTHONPATH=. .venv/bin/python -m src.detection.sota.main --mode train --fold 0 -
 # 5. Evaluate a saved Stage-2 checkpoint on held-out fold
 PYTHONPATH=. .venv/bin/python -m src.detection.sota.main --mode eval --fold 0 \
   --checkpoint_dir /home/deniztemur/Results/PriorKnowledge/dual_context_stage2_rtdetrv2_e8_fold0/models/last
+
+# 6. Run 5-fold ensemble + x2 vertical-flip TTA inference on a single image
+PYTHONPATH=. .venv/bin/python -m src.detection.sota.inference \
+  --image /path/to/breast_crop.png --laterality L --five_fold --vflip_tta
+```
+
+### Python API (5-Fold Ensemble + `×2` VFlip TTA)
+
+```python
+from src.detection.sota import EnsembleSotaPipeline
+
+pipe = EnsembleSotaPipeline.from_five_fold(vflip_tta=True)  # 5x S1 WBF + 5x S2, x2 vflip TTA
+out = pipe.predict("/path/to/breast_crop.png", laterality="L", mm_per_px=0.085)
+# out["agnostic"]   -> {"boxes", "scores", "labels"}
+# out["four_class"] -> {"boxes", "scores", "labels"}
 ```
