@@ -21,6 +21,7 @@ class SotaConfig:
     fold: int = 0
     num_folds: int = 5
     seed: int = 3407
+    fold_reference_csv: Optional[str] = None
 
     stage1_model_name: str = "PekingU/rtdetr_v2_r50vd"
     stage1_input_mode: str = "three_channel"

@@ -30,7 +30,8 @@ class DetectionConfig:
     output_dir: str = "/home/deniztemur/Results/Detection"
     class_set: str = "mass_calc"
     exclude_untargeted_only: bool = True
-    val_datasets: tuple[str, ...] = ("VinDr-Mammo",)
+    val_datasets: str = "VinDr-Mammo"
+    fold_reference_csv: Optional[str] = None
 
     canvas_height: int = 2048
     canvas_width: int = 1024

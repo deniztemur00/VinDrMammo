@@ -58,8 +58,9 @@ def split_records(records: pd.DataFrame, cfg: DetectionConfig) -> dict[str, pd.D
         subset = _limit(training, cfg.overfit_images, cfg.seed).reset_index(drop=True)
         return {"train": subset, "val": subset, "test": subset}
     val_datasets = getattr(cfg, "val_datasets", None)
-    if "dataset" in training.columns and val_datasets:
-        val_pool = training[training.dataset.isin(val_datasets)]
+    val_ds_list = [d.strip() for d in val_datasets.split(",") if d.strip()] if isinstance(val_datasets, str) else list(val_datasets or [])
+    if "dataset" in training.columns and val_ds_list:
+        val_pool = training[training.dataset.isin(val_ds_list)]
     else:
         val_pool = training
     val_studies = _sample_val_studies(val_pool, cfg.val_fraction, cfg.seed)

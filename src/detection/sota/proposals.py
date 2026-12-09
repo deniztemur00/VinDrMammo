@@ -26,6 +26,7 @@ def _detection_cfg_for_stage1(cfg: SotaConfig) -> PriorDetectionConfig:
         fold=cfg.fold,
         num_folds=cfg.num_folds,
         seed=cfg.seed,
+        fold_reference_csv=cfg.fold_reference_csv,
         model_name=cfg.stage1_model_name,
         input_mode=cfg.stage1_input_mode,
         canvas_height=cfg.canvas_height,

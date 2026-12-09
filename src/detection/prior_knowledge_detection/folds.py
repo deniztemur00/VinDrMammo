@@ -1,7 +1,8 @@
 import numpy as np
 import pandas as pd
 
-from src.detection.data import _limit, split_records
+from src.detection.config import DetectionConfig
+from src.detection.data import _limit, load_records, split_records
 from src.detection.prior_knowledge_detection.config import PriorDetectionConfig
 
 
@@ -16,6 +17,16 @@ def assign_folds(training: pd.DataFrame, num_folds: int, seed: int) -> pd.Series
     return pd.Series(folds, name="fold").rename_axis("study_id")
 
 
+def _reference_fold_map(cfg: PriorDetectionConfig) -> pd.Series | None:
+    ref_csv = getattr(cfg, "fold_reference_csv", None)
+    if not ref_csv:
+        return None
+    ref_cfg = DetectionConfig(csv_path=ref_csv, class_set="four_class", exclude_untargeted_only=False)
+    ref_train = load_records(ref_cfg)
+    ref_train = ref_train[ref_train.split == "training"]
+    return assign_folds(ref_train, cfg.num_folds, cfg.seed)
+
+
 def prior_splits(records: pd.DataFrame, cfg: PriorDetectionConfig) -> dict[str, pd.DataFrame]:
     if getattr(cfg, "exclude_untargeted_only", False):
         records = records[~(records.has_untargeted & ~records.is_positive)]
@@ -23,17 +34,21 @@ def prior_splits(records: pd.DataFrame, cfg: PriorDetectionConfig) -> dict[str, 
         splits = split_records(records, cfg)
         return {"train": splits["train"], "val": splits["val"]}
     training = records[records.split == "training"]
+    ref_folds = _reference_fold_map(cfg)
     val_datasets = getattr(cfg, "val_datasets", None)
-    if "dataset" in training.columns and val_datasets:
-        val_pool = training[training.dataset.isin(val_datasets)]
-        extra_train = training[~training.dataset.isin(val_datasets)]
-        held_out = val_pool.study_id.map(assign_folds(val_pool, cfg.num_folds, cfg.seed)) == cfg.fold
+    val_ds_list = [d.strip() for d in val_datasets.split(",") if d.strip()] if isinstance(val_datasets, str) else list(val_datasets or [])
+    if "dataset" in training.columns and val_ds_list:
+        val_pool = training[training.dataset.isin(val_ds_list)]
+        extra_train = training[~training.dataset.isin(val_ds_list)]
+        fold_map = ref_folds if ref_folds is not None else assign_folds(val_pool, cfg.num_folds, cfg.seed)
+        held_out = val_pool.study_id.map(fold_map) == cfg.fold
         splits = {
             "train": pd.concat([val_pool[~held_out], extra_train], ignore_index=True),
             "val": val_pool[held_out],
         }
     else:
-        held_out = training.study_id.map(assign_folds(training, cfg.num_folds, cfg.seed)) == cfg.fold
+        fold_map = ref_folds if ref_folds is not None else assign_folds(training, cfg.num_folds, cfg.seed)
+        held_out = training.study_id.map(fold_map) == cfg.fold
         splits = {"train": training[~held_out], "val": training[held_out]}
     if cfg.limit_images:
         splits = {name: _limit(split, cfg.limit_images, cfg.seed) for name, split in splits.items()}

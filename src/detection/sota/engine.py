@@ -43,6 +43,7 @@ class DualContextTrainer:
         prior_cfg = PriorDetectionConfig(
             csv_path=cfg.csv_path, image_root=cfg.image_root, class_set=cfg.class_set,
             fold=cfg.fold, num_folds=cfg.num_folds, seed=cfg.seed,
+            fold_reference_csv=cfg.fold_reference_csv,
         )
         splits = prior_splits(load_records(prior_cfg), prior_cfg)
         self.train_rec = splits["train"]

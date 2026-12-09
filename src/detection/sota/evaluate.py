@@ -232,11 +232,11 @@ def evaluate_predictions(
             for cn in class_names:
                 metrics[f"map50_all_{cn[:4]}"] = m_all[cn]
                 metrics[f"map50_les_{cn[:4]}"] = m_les[cn]
+        all_str = " ".join(f"{cn[:4]}={m_all[cn]:.3f}" for cn in class_names)
+        les_str = " ".join(f"{cn[:4]}={m_les[cn]:.3f}" for cn in class_names)
         print(
-            f"    mAP50 [{mode:5s} w={w:.1f}]: ALL={m_all['mean']:.4f} (M={m_all['Mass']:.3f} C={m_all['Calcification']:.3f} "
-            f"A={m_all['Asymmetry']:.3f} D={m_all['Architectural Distortion']:.3f}) || "
-            f"LES={m_les['mean']:.4f} (M={m_les['Mass']:.3f} C={m_les['Calcification']:.3f} "
-            f"A={m_les['Asymmetry']:.3f} D={m_les['Architectural Distortion']:.3f})",
+            f"    mAP50 [{mode:5s} w={w:.1f}]: ALL={m_all['mean']:.4f} ({all_str}) || "
+            f"LES={m_les['mean']:.4f} ({les_str})",
             flush=True,
         )
     print(f"    Agnostic AP50 (w={w:.1f}): ALL={metrics['agn_ap50_all']:.4f} | LES={metrics['agn_ap50_les']:.4f} ({time.time()-t0:.0f}s)", flush=True)
